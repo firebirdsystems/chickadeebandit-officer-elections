@@ -83,8 +83,8 @@ describe("electionPhase", () => {
     expect(electionPhase(mkElection({ status: "nominations", nominations_deadline: future(2) }))).toBe("nominations");
   });
 
-  it("advances nominations → voting when nominations deadline has passed", () => {
-    expect(electionPhase(mkElection({ status: "nominations", nominations_deadline: past(1) }))).toBe("voting");
+  it("does not call voting open when only the nominations deadline has passed", () => {
+    expect(electionPhase(mkElection({ status: "nominations", nominations_deadline: past(1) }))).toBe("ready");
   });
 
   it("returns 'voting' when status is voting and deadline is future", () => {

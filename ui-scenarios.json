@@ -109,6 +109,350 @@
           "selector": "[data-testid=\"nomination-admin\"]"
         }
       ]
+    },
+    {
+      "name": "after nominations close voting waits for an official to open it, and then takes a ballot",
+      "members": {
+        "official": "adult",
+        "voter": "adult"
+      },
+      "steps": [
+        {
+          "action": "seedGroup",
+          "group": "officials",
+          "name": "Election Officials",
+          "members": [
+            "official"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__settings (key, value) VALUES ('officials_group_id', ?)",
+          "params": [
+            "{{group:officials}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at, visibility) VALUES ('ui-ready', ?, ?, 'majority', 1, datetime('now','-1 day'), datetime('now','+20 days'), 'nominations', ?, ?, datetime('now'), 'everyone')",
+          "params": [
+            "Board 2026",
+            "Treasurer",
+            "2026",
+            "{{official}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at, visibility) VALUES ('cand-a', 'ui-ready', ?, ?, ?, datetime('now'), 'everyone')",
+          "params": [
+            "{{official}}",
+            "Vote for me",
+            "{{official}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at, visibility) VALUES ('cand-b', 'ui-ready', ?, ?, ?, datetime('now'), 'everyone')",
+          "params": [
+            "{{voter}}",
+            "Vote for me",
+            "{{official}}"
+          ]
+        },
+        {
+          "action": "open",
+          "as": "voter"
+        },
+        {
+          "action": "expectText",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]",
+          "text": "Nominations Closed"
+        },
+        {
+          "action": "expectNoText",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]",
+          "text": "Voting Open"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "voter",
+          "selector": "#phase-banner.ready"
+        },
+        {
+          "action": "expectCount",
+          "as": "voter",
+          "selector": "#ballot-section",
+          "count": 0
+        },
+        {
+          "action": "expectCount",
+          "as": "voter",
+          "selector": "[data-testid=\"open-voting\"]",
+          "count": 0
+        },
+        {
+          "action": "open",
+          "as": "official"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "[data-testid=\"open-voting\"]"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"open-voting\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "#phase-banner.voting"
+        },
+        {
+          "action": "reload",
+          "as": "voter"
+        },
+        {
+          "action": "expectText",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]",
+          "text": "Voting Open"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "#ballot-section .btn-primary"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": ".ballot-option:nth-child(1)"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": ".modal .btn-primary"
+        },
+        {
+          "action": "expectText",
+          "as": "voter",
+          "selector": "#ballot-section",
+          "text": "You've voted"
+        },
+        {
+          "action": "reload",
+          "as": "voter"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-ready\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "voter",
+          "selector": "#ballot-section",
+          "text": "You've voted"
+        }
+      ]
+    },
+    {
+      "name": "an election without nominations takes its candidates before voting, and one opened empty can be set up",
+      "members": {
+        "official": "adult",
+        "voter": "adult"
+      },
+      "steps": [
+        {
+          "action": "seedGroup",
+          "group": "officials",
+          "name": "Election Officials",
+          "members": [
+            "official"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__settings (key, value) VALUES ('officials_group_id', ?)",
+          "params": [
+            "{{group:officials}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at, visibility) VALUES ('ui-empty', ?, ?, 'majority', 0, NULL, datetime('now','+20 days'), 'voting', ?, ?, datetime('now'), 'everyone')",
+          "params": [
+            "Old club vote",
+            "Chair",
+            "2026",
+            "{{official}}"
+          ]
+        },
+        {
+          "action": "open",
+          "as": "official"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"new-election\"]"
+        },
+        {
+          "action": "fill",
+          "as": "official",
+          "selector": "#f-title",
+          "value": "Club 2026"
+        },
+        {
+          "action": "fill",
+          "as": "official",
+          "selector": "#f-office",
+          "value": "Secretary"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": ".modal .toggle"
+        },
+        {
+          "action": "fill",
+          "as": "official",
+          "selector": "#f-vote-deadline",
+          "value": "2099-01-01T12:00"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": ".modal .btn-primary"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "#phase-banner.setup"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"nomination-admin\"] .btn-primary"
+        },
+        {
+          "action": "select",
+          "as": "official",
+          "selector": "#f-nominee",
+          "value": "{{official}}"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": ".modal .btn-primary"
+        },
+        {
+          "action": "expectText",
+          "as": "official",
+          "selector": "[data-testid=\"candidates-section\"]",
+          "text": "Candidates (1)"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"nomination-admin\"] .btn-primary"
+        },
+        {
+          "action": "select",
+          "as": "official",
+          "selector": "#f-nominee",
+          "value": "{{voter}}"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": ".modal .btn-primary"
+        },
+        {
+          "action": "expectText",
+          "as": "official",
+          "selector": "[data-testid=\"candidates-section\"]",
+          "text": "Candidates (2)"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"open-voting\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "#phase-banner.voting"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "#ballot-section .btn-primary"
+        },
+        {
+          "action": "open",
+          "as": "voter"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-empty\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "voter",
+          "selector": "[data-testid=\"no-candidates\"]"
+        },
+        {
+          "action": "expectCount",
+          "as": "voter",
+          "selector": "[data-testid=\"add-candidates\"]",
+          "count": 0
+        },
+        {
+          "action": "reload",
+          "as": "official"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-empty\"]"
+        },
+        {
+          "action": "click",
+          "as": "official",
+          "selector": "[data-testid=\"add-candidates\"]"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "#phase-banner.setup"
+        },
+        {
+          "action": "expectVisible",
+          "as": "official",
+          "selector": "[data-testid=\"nomination-admin\"]"
+        }
+      ]
     }
   ]
 }

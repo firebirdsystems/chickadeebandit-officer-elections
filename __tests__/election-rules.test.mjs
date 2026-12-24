@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  backToSetupStatement,
   ballotRefusalLine,
+  beforeVoting,
+  linkedElectionId,
   certifiedNoticeBody,
   certifyStatement,
   createElectionStatement,
@@ -52,6 +55,25 @@ describe("deadlines, on a fixed clock", () => {
     expect(electionPhase({ status: "voting", voting_deadline: at })).toBe("closed");
     expect(electionPhase({ status: "voting", voting_deadline: before })).toBe("voting");
     expect(electionPhase({ status: "nominations", nominations_deadline: before })).toBe("nominations");
+  });
+
+  it("nominations that are over wait for an official to open voting", () => {
+    // The hub takes ballots on the stored `voting` status alone.
+    const row = { status: "nominations", nominations_deadline: "2026-05-10T12:00:00.000Z", voting_deadline: "2026-05-20T12:00:00.000Z" };
+    expect(electionPhase(row)).toBe("ready");
+    expect(electionPhase({ ...row, status: "voting" })).toBe("voting");
+    expect(electionPhase({ ...row, voting_deadline: "2026-05-10T12:00:00.000Z" })).toBe("closed");
+  });
+
+  it("an election without a nominations phase is in setup until voting opens", () => {
+    const row = { status: "nominations", has_nominations: 0, nominations_deadline: null, voting_deadline: "2026-05-20T12:00:00.000Z" };
+    expect(electionPhase(row)).toBe("setup");
+    expect(electionPhase({ ...row, has_nominations: 1 })).toBe("nominations");
+    expect(electionPhase({ ...row, status: "voting" })).toBe("voting");
+  });
+
+  it("candidates are gathered in every phase before voting, and in none after", () => {
+    expect(["setup", "nominations", "ready", "voting", "closed", "certified"].map(beforeVoting)).toEqual([true, true, true, false, false, false]);
   });
 
   it("voting without a deadline stays open until an official closes it", () => {
@@ -128,9 +150,9 @@ describe("creating an election", () => {
     });
   });
 
-  it("starts in voting, with no nominations deadline, when it has none", () => {
+  it("waits for its candidates, with no nominations deadline, when it has none", () => {
     expect(createElectionStatement({ ...by, data: { ...form, hasNominations: false, nominationsDeadline: "" } }).params)
-      .toEqual(["e1", "President 2026", "President", "ranked_choice", 0, null, "2026-05-08T18:00", "voting", "2026", "m-official", "2026-04-01T00:00:00.000Z"]);
+      .toEqual(["e1", "President 2026", "President", "ranked_choice", 0, null, "2026-05-08T18:00", "nominations", "2026", "m-official", "2026-04-01T00:00:00.000Z"]);
   });
 
   it("compares a row read back with the form field by field", () => {
@@ -157,7 +179,22 @@ describe("creating an election", () => {
       body: "A new officer election has been created for President. Nominations are now open.",
     });
     expect(electionCreatedNotice({ ...form, hasNominations: false }).body)
-      .toBe("A new officer election has been created for President. Voting is now open.");
+      .toBe("A new officer election has been created for President. Voting will open once the candidates are added.");
+  });
+});
+
+describe("an election opened with no candidates", () => {
+  it("goes back to setup only from voting", () => {
+    expect(oneLine(backToSetupStatement("e1"))).toEqual({
+      sql: "UPDATE app_officer_elections__oe_elections SET status = 'nominations' WHERE id = ? AND status = 'voting'", params: ["e1"],
+    });
+  });
+});
+
+describe("a link to an election", () => {
+  it("names it, by the old parameter too", () => {
+    expect(["?electionId=e1", "?election=e1", "?electionId=e1&election=e2", "?electionId=&election=e2", "", "?other=1"].map(linkedElectionId))
+      .toEqual(["e1", "e1", "e1", "e2", null, null]);
   });
 });
 

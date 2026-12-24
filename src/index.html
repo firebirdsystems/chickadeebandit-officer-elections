@@ -150,6 +150,8 @@
       border-radius: 8px; padding: 10px 14px;
       font-size: 0.82rem; font-weight: 500; margin-bottom: 12px;
     }
+    .phase-banner.setup,
+    .phase-banner.ready       { background: var(--amber-light); color: var(--amber); }
     .phase-banner.nominations { background: var(--blue-light); color: var(--blue); }
     .phase-banner.voting      { background: var(--green-light); color: var(--green); }
     .phase-banner.closed      { background: var(--amber-light); color: var(--amber); }
@@ -328,7 +330,7 @@
 <script type="module">
 import { memberColor, initial, esc, searchMatch, logHubActivity, glyph, chickadee } from "/hub-sdk.js";
 import {
-  electionPhase, deadlineLabel,
+  electionPhase, beforeVoting, linkedElectionId, backToSetupStatement, deadlineLabel,
   tallyRankedChoice, winnerId, majorityResults, roundRows, resultsVisible, electionsByTab,
   canManageElections as _canManageElections,
   loadAllBallotItems, searchableFields,
@@ -651,7 +653,7 @@ async function createElection(data, pinHost = null) {
     // behind that check — the activity feed honours no app row policy.
     logHubActivity(
       `${ME?.name ?? "Someone"} created an election for ${data.office}`,
-      { deepLink: { appId: APP_ID, params: { election: id } } },
+      { deepLink: { appId: APP_ID, params: { electionId: id } } },
     ),
   ]).catch((e) => console.error(e));
   if (!pinHost || modalEl === pinHost) closeModal();
@@ -729,6 +731,14 @@ async function requireChanged(res, electionId) {
   await loadDetailData(electionId);
   if (row?.status === "certified") throw userError("This election can no longer be changed.");
   throw userError(failureLine(null, { action: "update the election", thing: "election", found }));
+}
+
+async function backToSetup(electionId) {
+  const { sql, params } = backToSetupStatement(electionId);
+  await requireChanged(await db(sql, params), electionId);
+  const election = electionsMap.get(electionId);
+  if (election) election.status = "nominations";
+  render();
 }
 
 async function advanceToVoting(electionId) {
@@ -1074,7 +1084,9 @@ window.submitRankedBallot = async function(electionId) {
 // ─── Rendering ────────────────────────────────────────────────────────────────
 function phaseBadge(phase) {
   const map = {
+    setup:       `<span class="badge badge-nominations">Adding Candidates</span>`,
     nominations: `<span class="badge badge-nominations">Nominations</span>`,
+    ready:       `<span class="badge badge-closed">Nominations Closed</span>`,
     voting:      `<span class="badge badge-voting">Voting Open</span>`,
     closed:      `<span class="badge badge-closed">Closed</span>`,
     certified:   `<span class="badge badge-certified">${glyph("tick", { accent: "currentColor" })} Certified</span>`,
@@ -1237,6 +1249,8 @@ function renderDetail(election) {
 
   // Phase banner
   const bannerText = {
+    setup:       `${glyph("checklist")} Adding candidates · voting hasn’t opened yet`,
+    ready:       `${glyph("hourglass")} Nominations closed · voting hasn’t opened yet`,
     nominations: `${glyph("checklist")} Nominations open${election.nominations_deadline ? ` · ${deadlineLabel(election.nominations_deadline) ?? ""}` : ""}`,
     voting:      `${glyph("ballot-box")} Voting open${election.voting_deadline ? ` · ${deadlineLabel(election.voting_deadline) ?? ""}` : ""}`,
     closed:      `${glyph("lock")} Voting closed · ${detailBallotCount} vote${detailBallotCount !== 1 ? "s" : ""} cast`,
@@ -1246,7 +1260,7 @@ function renderDetail(election) {
 
   let bodyHtml = "";
 
-  if (phase === "nominations") {
+  if (beforeVoting(phase)) {
     bodyHtml = renderNominationsBody(election);
   } else if (phase === "voting") {
     bodyHtml = renderVotingBody(election);
@@ -1279,7 +1293,7 @@ function renderDetail(election) {
 
 function renderNominationsBody(election) {
   const candidateHtml = detailCandidates.length === 0
-    ? `<div class="empty" style="padding:24px"><div class="empty-icon">${chickadee("nest", { size: 72 })}</div><p>No candidates nominated yet.</p></div>`
+    ? `<div class="empty" style="padding:24px"><div class="empty-icon">${chickadee("nest", { size: 72 })}</div><p>No candidates yet.</p></div>`
     : detailCandidates.map(c => renderCandidateCard(c)).join("");
 
   // Nominating writes to oe_candidates, which only the officials group may write
@@ -1289,7 +1303,7 @@ function renderNominationsBody(election) {
     <div class="admin-strip" data-testid="nomination-admin">
       <button class="btn btn-primary btn-sm" onclick="openNominateModal('${esc(election.id)}')">+ Nominate</button>
       ${detailCandidates.length >= 2
-        ? `<button class="btn btn-ghost btn-sm" onclick="advanceToVoting('${esc(election.id)}')">Open Voting →</button>`
+        ? `<button class="btn btn-ghost btn-sm" data-testid="open-voting" onclick="advanceToVoting('${esc(election.id)}')">Open Voting →</button>`
         : `<span style="font-size:0.78rem;color:var(--muted);align-self:center">Need at least 2 candidates to open voting</span>`
       }
     </div>
@@ -1305,6 +1319,13 @@ function renderNominationsBody(election) {
 }
 
 function renderVotingBody(election) {
+  // Opened before it had anyone to vote for: elections without a nominations
+  // phase used to start here. Officials can take it back to add candidates.
+  if (detailCandidates.length === 0) {
+    return `<div class="empty" data-testid="no-candidates"><div class="empty-icon">${chickadee("nest")}</div><p>This election has no candidates yet.</p>
+      ${canManageElections() ? `<p style="margin-top:8px"><button class="btn btn-primary" data-testid="add-candidates" onclick="backToSetup('${esc(election.id)}')">Add candidates</button></p>` : ""}
+    </div>`;
+  }
   const candidateHtml = detailCandidates.map(c => renderCandidateCard(c, false)).join("");
 
   let ballotHtml = "";
@@ -1503,6 +1524,7 @@ async function runAction(action, id) {
   catch (e) { pageError = failLine(e, { action: "update the election", thing: "election" }); render(); }
 }
 window.advanceToVoting         = function(id) { return runAction(advanceToVoting, id); };
+window.backToSetup             = function(id) { return runAction(backToSetup, id); };
 window.closeVoting             = function(id) { return runAction(closeVoting, id); };
 window.certifyResults          = function(id) { return runAction(certifyResults, id); };
 window.openMajorityBallotModal = openMajorityBallotModal;
@@ -1527,7 +1549,7 @@ function render() {
 
 // ─── Deep linking ─────────────────────────────────────────────────────────────
 function handleDeepLink() {
-  const electionId = new URLSearchParams(window.location.search).get("electionId");
+  const electionId = linkedElectionId(window.location.search);
   if (electionId) window.openElection(electionId);
 }
 

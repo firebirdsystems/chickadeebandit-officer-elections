@@ -23,28 +23,40 @@ export function canManageElections(me, groups, officialsGroupId) {
 
 /**
  * Derive the effective phase of an election by reconciling the stored status
- * with deadline timestamps. The stored status only advances forward; deadlines
- * auto-advance the phase without requiring an explicit admin action.
+ * with deadline timestamps.
  *
- * @returns {"nominations"|"voting"|"closed"|"certified"}
+ * Voting is open only once an official has opened it: the hub takes ballots on
+ * the stored `voting` status alone, so a passed nominations deadline leaves the
+ * election "ready" (waiting for an official) and never reads as voting. An
+ * election with no nominations phase is in "setup" until then, while officials
+ * add its candidates. A passed voting deadline closes it from any of these, as
+ * the hub refuses ballots from then on.
+ *
+ * @returns {"setup"|"nominations"|"ready"|"voting"|"closed"|"certified"}
  */
 export function electionPhase(election) {
   if (election.status === "certified") return "certified";
   if (election.status === "closed")    return "closed";
 
-  const now = Date.now();
+  const passed = (deadline) => !!deadline && new Date(deadline).getTime() <= Date.now();
+  if (passed(election.voting_deadline)) return "closed";
+  if (election.status !== "nominations") return "voting";
+  if (Number(election.has_nominations ?? 1) === 0) return "setup";
+  return passed(election.nominations_deadline) ? "ready" : "nominations";
+}
 
-  if (election.status === "nominations") {
-    if (!election.nominations_deadline) return "nominations";
-    if (new Date(election.nominations_deadline).getTime() <= now) return "voting";
-    return "nominations";
-  }
+/** Whether candidates are still being gathered: voting has not been opened. */
+export function beforeVoting(phase) {
+  return phase === "setup" || phase === "nominations" || phase === "ready";
+}
 
-  // status === "voting"
-  if (election.voting_deadline && new Date(election.voting_deadline).getTime() <= now) {
-    return "closed";
-  }
-  return "voting";
+/**
+ * The election a link names. Links in the activity feed made before the
+ * parameter was corrected say `election`.
+ */
+export function linkedElectionId(search) {
+  const params = new URLSearchParams(search);
+  return params.get("electionId") || params.get("election") || null;
 }
 
 /**
@@ -356,15 +368,17 @@ export function electionFields(data) {
   };
 }
 
-/** The new election's row. Without a nominations phase it opens in voting. */
+/**
+ * The new election's row. It always starts before voting, with or without a
+ * nominations phase: a ballot needs candidates, and officials add them first.
+ */
 export function createElectionStatement({ id, data, createdBy, createdAt }) {
-  const initialStatus = data.hasNominations ? "nominations" : "voting";
   return {
     sql: `INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     params: [id, data.title, data.office, data.votingMethod, data.hasNominations ? 1 : 0,
      data.nominationsDeadline || null, data.votingDeadline,
-     initialStatus, data.termLabel, createdBy, createdAt],
+     "nominations", data.termLabel, createdBy, createdAt],
   };
 }
 
@@ -372,7 +386,7 @@ export function createElectionStatement({ id, data, createdBy, createdAt }) {
 export function electionCreatedNotice(data) {
   return {
     title: `New election: ${data.office}`,
-    body: `A new officer election has been created for ${data.office}. ${data.hasNominations ? "Nominations are now open." : "Voting is now open."}`,
+    body: `A new officer election has been created for ${data.office}. ${data.hasNominations ? "Nominations are now open." : "Voting will open once the candidates are added."}`,
   };
 }
 
@@ -387,6 +401,17 @@ export function nominateStatement({ id, electionId, memberId, statement, nominat
     sql: `INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
     params: [id, electionId, memberId, statement, nominatedBy, createdAt],
+  };
+}
+
+/**
+ * Takes an election that opened with no candidates back to setup, so officials
+ * can add them. Only from `voting`: a closed or certified one stays as it is.
+ */
+export function backToSetupStatement(electionId) {
+  return {
+    sql: `UPDATE app_officer_elections__oe_elections SET status = 'nominations' WHERE id = ? AND status = 'voting'`,
+    params: [electionId],
   };
 }
 
