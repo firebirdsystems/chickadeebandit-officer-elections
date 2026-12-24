@@ -453,6 +453,71 @@
           "selector": "[data-testid=\"nomination-admin\"]"
         }
       ]
+    },
+    {
+      "name": "a winner who has left the household is shown as elected, not as a tie",
+      "members": {
+        "voter": "adult"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at, visibility) VALUES ('ui-left', ?, ?, 'majority', 1, NULL, datetime('now','-1 day'), 'closed', ?, ?, datetime('now','-9 days'), 'everyone')",
+          "params": [
+            "Board 2025",
+            "Secretary",
+            "2025",
+            "{{voter}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at, visibility) VALUES ('left-a', 'ui-left', ?, ?, ?, datetime('now','-8 days'), 'everyone')",
+          "params": [
+            "someone-who-left",
+            "Vote for me",
+            "{{voter}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at, visibility) VALUES ('left-b', 'ui-left', ?, ?, ?, datetime('now','-8 days'), 'everyone')",
+          "params": [
+            "{{voter}}",
+            "Vote for me",
+            "{{voter}}"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_ballots (id, election_id, created_at) VALUES ('lb-1', 'ui-left', datetime('now','-2 days')), ('lb-2', 'ui-left', datetime('now','-2 days')), ('lb-3', 'ui-left', datetime('now','-2 days'))"
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_officer_elections__oe_ballot_items (id, ballot_id, candidate_id, rank) VALUES ('li-1', 'lb-1', 'left-a', 1), ('li-2', 'lb-2', 'left-a', 1), ('li-3', 'lb-3', 'left-b', 1)"
+        },
+        {
+          "action": "open",
+          "as": "voter"
+        },
+        {
+          "action": "click",
+          "as": "voter",
+          "selector": "[data-testid=\"election-card\"][data-election-id=\"ui-left\"]"
+        },
+        {
+          "action": "expectText",
+          "as": "voter",
+          "selector": ".phase-banner.certified",
+          "text": "Former member elected"
+        },
+        {
+          "action": "expectNoText",
+          "as": "voter",
+          "selector": "body",
+          "text": "Tie"
+        }
+      ]
     }
   ]
 }

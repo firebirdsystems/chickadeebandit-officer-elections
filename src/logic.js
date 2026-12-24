@@ -475,9 +475,9 @@ export function electionCertifiedPayload(electionId, election, winMember) {
   };
 }
 
-/** The certification notification's text. */
-export function certifiedNoticeBody(election, winMember) {
-  return `Results for ${election?.office ?? "officer election"} have been certified.${winMember ? ` Winner: ${winMember.name}.` : ""}`;
+/** The certification notification's text; no winner's name when nobody won. */
+export function certifiedNoticeBody(election, winnerName) {
+  return `Results for ${election?.office ?? "officer election"} have been certified.${winnerName ? ` Winner: ${winnerName}.` : ""}`;
 }
 
 // ── Ballots ──────────────────────────────────────────────────────────────────
@@ -511,6 +511,15 @@ export function ballotRefusalLine(status, body) {
 /** Ballots may be read (and results shown) only once voting is over. */
 export function resultsVisible(phase) {
   return phase === "closed" || phase === "certified";
+}
+
+/**
+ * A candidate's name. Someone who has left the household keeps their candidacy
+ * and their votes, but the name went with them. With no members at all the list
+ * was not read, which says nothing about who has left.
+ */
+export function candidateName(member, members) {
+  return member?.name ?? (members.length > 0 ? "Former member" : "Unknown");
 }
 
 // ── Results ──────────────────────────────────────────────────────────────────

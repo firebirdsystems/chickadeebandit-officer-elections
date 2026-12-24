@@ -4,6 +4,7 @@ import {
   ballotRefusalLine,
   beforeVoting,
   linkedElectionId,
+  candidateName,
   certifiedNoticeBody,
   certifyStatement,
   createElectionStatement,
@@ -301,6 +302,18 @@ describe("a majority result", () => {
   });
 });
 
+describe("a candidate's name", () => {
+  it("is their own, or says they have left, so a winner who left is not shown as a tie", () => {
+    const members = [{ id: "m-alex", name: "Alex" }];
+    expect(candidateName(members[0], members)).toBe("Alex");
+    expect(candidateName(undefined, members)).toBe("Former member");
+  });
+
+  it("does not claim anybody left when the member list is empty", () => {
+    expect(candidateName(undefined, [])).toBe("Unknown");
+  });
+});
+
 describe("a ranked-choice result", () => {
   it("moves an eliminated candidate's ballots to their next choice", () => {
     // Round 1: a 2, b 2, c 1. c is out; that ballot moves to b, who has 3 of 5.
@@ -393,7 +406,7 @@ describe("certifying", () => {
       .toEqual({ source_ref_id: "officer-elections:e1", office: "President", winner_member_id: "m-alex" });
     expect(electionCertifiedPayload("e1", undefined, null))
       .toEqual({ source_ref_id: "officer-elections:e1", office: "", winner_member_id: null });
-    expect(certifiedNoticeBody(election, { name: "Alex" })).toBe("Results for President have been certified. Winner: Alex.");
+    expect(certifiedNoticeBody(election, "Alex")).toBe("Results for President have been certified. Winner: Alex.");
     expect(certifiedNoticeBody(election, null)).toBe("Results for President have been certified.");
     expect(certifiedNoticeBody(undefined, null)).toBe("Results for officer election have been certified.");
   });
