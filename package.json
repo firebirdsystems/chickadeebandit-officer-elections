@@ -7,7 +7,8 @@
     "build": "node build.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dev": "node dev.mjs"
+    "dev": "node dev.mjs",
+    "mutation": "npm install --no-save --no-audit --no-fund @stryker-mutator/core@10.0.0 @stryker-mutator/vitest-runner@10.0.0 && stryker run"
   },
   "devDependencies": {
     "fast-check": "^4.10.2",

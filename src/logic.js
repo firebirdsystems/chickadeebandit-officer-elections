@@ -332,3 +332,201 @@ export function failureLine(e, { action, thing, found, guarded = false } = {}) {
   if (found === true || e?.status === 409) return `This ${thing} was changed by someone else — check it first.`;
   return `Couldn’t ${action} — try again.`;
 }
+
+// ── What each action writes ──────────────────────────────────────────────────
+
+/** Why the create form cannot be saved, or "". Deadlines are `datetime-local` values. */
+export function electionFormError({ title, office, hasNominations, nominationsDeadline, votingDeadline }) {
+  if (!title)  return "Please enter a title.";
+  if (!office) return "Please enter an office.";
+  if (!votingDeadline) return "Please set a voting deadline.";
+  if (hasNominations && !nominationsDeadline) return "Please set a nominations deadline.";
+  if (hasNominations && new Date(nominationsDeadline) >= new Date(votingDeadline)) {
+    return "Voting deadline must be after nominations deadline.";
+  }
+  return "";
+}
+
+/** The stored form of what the create form holds, for comparing with a row read back. */
+export function electionFields(data) {
+  return {
+    title: data.title, office: data.office, voting_method: data.votingMethod,
+    has_nominations: data.hasNominations ? 1 : 0, nominations_deadline: data.nominationsDeadline || null,
+    voting_deadline: data.votingDeadline, term_label: data.termLabel,
+  };
+}
+
+/** The new election's row. Without a nominations phase it opens in voting. */
+export function createElectionStatement({ id, data, createdBy, createdAt }) {
+  const initialStatus = data.hasNominations ? "nominations" : "voting";
+  return {
+    sql: `INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [id, data.title, data.office, data.votingMethod, data.hasNominations ? 1 : 0,
+     data.nominationsDeadline || null, data.votingDeadline,
+     initialStatus, data.termLabel, createdBy, createdAt],
+  };
+}
+
+/** The notification a new election sends. */
+export function electionCreatedNotice(data) {
+  return {
+    title: `New election: ${data.office}`,
+    body: `A new officer election has been created for ${data.office}. ${data.hasNominations ? "Nominations are now open." : "Voting is now open."}`,
+  };
+}
+
+/** Members who can still be nominated: everyone not already a candidate. */
+export function eligibleNominees(members, candidates) {
+  const nominated = new Set(candidates.map(c => c.member_id));
+  return members.filter(m => !nominated.has(m.id));
+}
+
+export function nominateStatement({ id, electionId, memberId, statement, nominatedBy, createdAt }) {
+  return {
+    sql: `INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    params: [id, electionId, memberId, statement, nominatedBy, createdAt],
+  };
+}
+
+export function certifyStatement({ electionId, certifiedBy, certifiedAt }) {
+  return {
+    sql: `UPDATE app_officer_elections__oe_elections SET status = 'certified', certified_by = ?, certified_at = ? WHERE id = ?`,
+    params: [certifiedBy, certifiedAt, electionId],
+  };
+}
+
+/**
+ * What `election.voting_opened` carries, or null when there is no usable
+ * closing date and nothing should be published.
+ *
+ * Guarded on a usable date, and the guard covers the WHOLE publish rather than
+ * just the date fields. `election.voting_opened` is the calendar-bearing event
+ * — there is no second event carrying this transition — and the calendar's
+ * `create_event` requires `event_date`, which an ABSENT payload field fails on
+ * exactly as an empty one does (`missing required param`). So omitting the
+ * fields would buy nothing but a guaranteed-failing automation run against a
+ * per-day rate limit. Opening voting still works and still notifies: the push
+ * is a separate call and is not gated by this at all.
+ *
+ * In practice unreachable — `voting_deadline` is NOT NULL and the create form
+ * refuses a blank one — which is the point: it stays defensive, not a branch
+ * the household can walk into.
+ */
+export function votingOpenedPayload(electionId, election) {
+  const eventDate = deadlineCalendarDate(election?.voting_deadline);
+  if (!eventDate) return null;
+  return {
+    // Steady identity for the calendar entry this becomes, so `election.certified`
+    // can take that same entry back down. The event id is fresh on every publish,
+    // so it can only say "this is a fresh event", never "this is the election that
+    // already has an entry". Namespaced by app because the key shares a column
+    // with every other publisher's.
+    source_ref_id: `officer-elections:${electionId}`,
+    office: election?.office ?? "",
+    voting_method: election?.voting_method ?? "majority",
+    voting_deadline: eventDate,
+    review_title: votingReviewTitle(election),
+    summary: votingReviewSummary(election),
+  };
+}
+
+/**
+ * What `election.certified` carries. Certification is the moment the result
+ * becomes official and readable by everyone, so the winner's member id is safe
+ * to carry.
+ */
+export function electionCertifiedPayload(electionId, election, winMember) {
+  return {
+    // The SAME source_ref_id `election.voting_opened` announced with: this is
+    // the retraction for the entry that event created. Once the result is
+    // certified the closing date is spent, and an entry that stays up reads
+    // as a deadline the household still has to meet. A mismatch here would
+    // silently retract nothing, so the two strings must be built the same way.
+    source_ref_id: `officer-elections:${electionId}`,
+    office: election?.office ?? "",
+    winner_member_id: winMember?.id ?? null,
+  };
+}
+
+/** The certification notification's text. */
+export function certifiedNoticeBody(election, winMember) {
+  return `Results for ${election?.office ?? "officer election"} have been certified.${winMember ? ` Winner: ${winMember.name}.` : ""}`;
+}
+
+// ── Ballots ──────────────────────────────────────────────────────────────────
+
+/** The items of a ranked ballot: first in the list is first choice. */
+export function rankedBallotItems(rankedCandidateIds) {
+  return rankedCandidateIds.map((cid, i) => ({ candidate_id: cid, rank: i + 1 }));
+}
+
+/** Move one candidate up (-1) or down (1) a ranking, in place. False when it cannot move. */
+export function moveInRanking(ranking, cid, dir) {
+  const idx = ranking.indexOf(cid);
+  if (idx < 0) return false;
+  const newIdx = idx + dir;
+  if (newIdx < 0 || newIdx >= ranking.length) return false;
+  [ranking[idx], ranking[newIdx]] = [ranking[newIdx], ranking[idx]];
+  return true;
+}
+
+/**
+ * This app's line for the hub's reasons for turning a ballot away (already
+ * voted, voting closed) — ones the voter can act on — or "" for any other
+ * failure.
+ */
+export function ballotRefusalLine(status, body) {
+  if (body?.already_voted === true) return "You’ve already voted in this election.";
+  if (status === 409) return "Voting is closed for this election.";
+  return "";
+}
+
+/** Ballots may be read (and results shown) only once voting is over. */
+export function resultsVisible(phase) {
+  return phase === "closed" || phase === "certified";
+}
+
+// ── Results ──────────────────────────────────────────────────────────────────
+
+/** A share as a whole percentage, 0 when there is nothing to share. */
+export function percent(count, total) {
+  return total > 0 ? Math.round((count / total) * 100) : 0;
+}
+
+/**
+ * A majority election's result: the winner (null for a tie or no votes) and
+ * the candidates most votes first, each with its votes, its share of the
+ * ballots and its bar against the leader.
+ */
+export function majorityResults(candidates, ballotItems, ballotCount) {
+  const counts  = tallyMajority(candidates, ballotItems);
+  const sorted  = Object.entries(counts).sort(([, a], [, b]) => b - a);
+  const win     = sorted.length > 0 && sorted[0][1] > 0 && (sorted.length < 2 || sorted[0][1] !== sorted[1][1]) ? sorted[0][0] : null;
+  const maxVotes = Math.max(...Object.values(counts), 1);
+  const sortedCandidates = [...candidates].sort((a, b) => (counts[b.id] ?? 0) - (counts[a.id] ?? 0));
+  return {
+    win,
+    rows: sortedCandidates.map(c => {
+      const v = counts[c.id] ?? 0;
+      return { candidate: c, votes: v, pct: percent(v, ballotCount), barPct: Math.round((v / maxVotes) * 100), isWin: c.id === win };
+    }),
+  };
+}
+
+/** One runoff round's candidates with their votes and share of that round's votes. */
+export function roundRows(round) {
+  const total = Object.values(round.counts).reduce((s, n) => s + n, 0);
+  return Object.entries(round.counts).map(([cid, count]) => ({ candidateId: cid, count, pct: percent(count, total) }));
+}
+
+/** Elections with their phase, split for the list's two tabs: certified ones are completed. */
+export function electionsByTab(elections) {
+  // Compute phase once per election — avoid 3× calls per card (filter×2 + render)
+  const withPhase = elections.map(e => ({ election: e, phase: electionPhase(e) }));
+  return {
+    active: withPhase.filter(x => x.phase !== "certified"),
+    completed: withPhase.filter(x => x.phase === "certified"),
+  };
+}

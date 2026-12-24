@@ -4,3 +4,5 @@ node_modules/
 
 .hub-sdk.js
 graft/
+.mutation/
+.stryker-tmp/

@@ -329,10 +329,13 @@
 import { memberColor, initial, esc, searchMatch, logHubActivity, glyph, chickadee } from "/hub-sdk.js";
 import {
   electionPhase, deadlineLabel,
-  tallyMajority, tallyRankedChoice, winnerId,
+  tallyRankedChoice, winnerId, majorityResults, roundRows, resultsVisible, electionsByTab,
   canManageElections as _canManageElections,
   loadAllBallotItems, searchableFields,
-  deadlineCalendarDate, votingReviewTitle, votingReviewSummary,
+  electionFormError, electionFields, createElectionStatement, electionCreatedNotice,
+  eligibleNominees, nominateStatement, certifyStatement,
+  votingOpenedPayload, electionCertifiedPayload, certifiedNoticeBody,
+  rankedBallotItems, moveInRanking, ballotRefusalLine,
   outcomeUnknown, storedDiffers, SAVED_AS_FIRST, failureLine, isDuplicate,
 } from "./logic.js";
 
@@ -569,7 +572,7 @@ async function loadDetailData(electionId) {
     // Only load ballot items (for results) when closed or certified
     const election = electionsMap.get(electionId);
     const phase = election ? electionPhase(election) : null;
-    if (phase === "closed" || phase === "certified") {
+    if (resultsVisible(phase)) {
       const { items, ballotCount } = await loadAllBallotItems(electionId, async (query) => {
         const response = await fetch(`${BALLOT_RESULTS}?${query}`);
         return { ok: response.ok, body: await response.json().catch(() => ({})) };
@@ -625,26 +628,17 @@ async function insertPinned(table, id, sql, params) {
 
 async function createElection(data, pinHost = null) {
   const id = pinHost ? (pinHost.dataset.rowId ||= crypto.randomUUID()) : crypto.randomUUID();
-  const initialStatus = data.hasNominations ? "nominations" : "voting";
-  const typed = {
-    title: data.title, office: data.office, voting_method: data.votingMethod,
-    has_nominations: data.hasNominations ? 1 : 0, nominations_deadline: data.nominationsDeadline || null,
-    voting_deadline: data.votingDeadline, term_label: data.termLabel,
-  };
-  const stored = await insertPinned("app_officer_elections__oe_elections", id,
-    `INSERT INTO app_officer_elections__oe_elections (id, title, office, voting_method, has_nominations, nominations_deadline, voting_deadline, status, term_label, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, data.title, data.office, data.votingMethod, data.hasNominations ? 1 : 0,
-     data.nominationsDeadline || null, data.votingDeadline,
-     initialStatus, data.termLabel, ME?.id ?? "system", new Date().toISOString()]);
+  const { sql, params } = createElectionStatement({ id, data, createdBy: ME?.id ?? "system", createdAt: new Date().toISOString() });
+  const stored = await insertPinned("app_officer_elections__oe_elections", id, sql, params);
   // Edited since that first try: what was stored is kept, and said so.
-  const note = stored && storedDiffers(stored, typed) ? SAVED_AS_FIRST : "";
+  const note = stored && storedDiffers(stored, electionFields(data)) ? SAVED_AS_FIRST : "";
   if (stored) data = { ...data, office: stored.office, hasNominations: !!Number(stored.has_nominations) };
   if (pinHost) delete pinHost.dataset.rowId;
+  const notice = electionCreatedNotice(data);
   // Stored: a reload that fails is said by the list itself, never as a failed create.
   await Promise.all([
     loadElections().then(rebuildElectionsMap),
-    notify(`New election: ${data.office}`, `A new officer election has been created for ${data.office}. ${data.hasNominations ? "Nominations are now open." : "Voting is now open."}`),
+    notify(notice.title, notice.body),
     // Logged HERE and nowhere else in this app: election.voting_opened and
     // election.certified already carry those two moments, but the manifest
     // declares no event for an election being CREATED, so without this the
@@ -668,12 +662,10 @@ async function createElection(data, pinHost = null) {
 
 async function nominateCandidate(electionId, memberId, statement, pinHost = null) {
   const id = pinHost ? (pinHost.dataset.rowId ||= crypto.randomUUID()) : crypto.randomUUID();
+  const { sql, params } = nominateStatement({ id, electionId, memberId, statement, nominatedBy: ME?.id ?? "system", createdAt: new Date().toISOString() });
   let stored;
   try {
-    stored = await insertPinned("app_officer_elections__oe_candidates", id,
-      `INSERT INTO app_officer_elections__oe_candidates (id, election_id, member_id, statement, nominated_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, electionId, memberId, statement, ME?.id ?? "system", new Date().toISOString()]);
+    stored = await insertPinned("app_officer_elections__oe_candidates", id, sql, params);
   } catch (e) {
     // Not our own pinned row (insertPinned read that back already): someone
     // else nominated this member at about the same time. Say so, and unpin so
@@ -713,36 +705,11 @@ async function nominateCandidate(electionId, memberId, statement, pinHost = null
 /**
  * Announce that voting opened, carrying the closing date so a rule can put it
  * on the org calendar. A deadline nobody sees is a deadline people miss.
- *
- * Guarded on a usable date, and the guard covers the WHOLE publish rather than
- * just the date fields. `election.voting_opened` is the calendar-bearing event
- * — there is no second event carrying this transition — and the calendar's
- * `create_event` requires `event_date`, which an ABSENT payload field fails on
- * exactly as an empty one does (`missing required param`). So omitting the
- * fields would buy nothing but a guaranteed-failing automation run against a
- * per-day rate limit. Opening voting still works and still notifies: the push
- * above is a separate call and is not gated by this at all.
- *
- * In practice unreachable — `voting_deadline` is NOT NULL and the create form
- * refuses a blank one — which is the point: it stays defensive, not a branch
- * the household can walk into.
+ * Nothing is published without a usable date (votingOpenedPayload).
  */
 async function announceVotingDeadline(electionId, election) {
-  const eventDate = deadlineCalendarDate(election?.voting_deadline);
-  if (!eventDate) return;
-  await publishEvent("election.voting_opened", electionId, {
-    // Steady identity for the calendar entry this becomes, so `election.certified`
-    // can take that same entry back down. The event id is fresh on every publish,
-    // so it can only say "this is a fresh event", never "this is the election that
-    // already has an entry". Namespaced by app because the key shares a column
-    // with every other publisher's.
-    source_ref_id: `officer-elections:${electionId}`,
-    office: election?.office ?? "",
-    voting_method: election?.voting_method ?? "majority",
-    voting_deadline: eventDate,
-    review_title: votingReviewTitle(election),
-    summary: votingReviewSummary(election),
-  });
+  const payload = votingOpenedPayload(electionId, election);
+  if (payload) await publishEvent("election.voting_opened", electionId, payload);
 }
 
 // The hub answers 200 with nothing changed when the election is already
@@ -789,8 +756,8 @@ async function closeVoting(electionId) {
 // are ones the voter can act on, so each gets this app's own line; the hub's
 // text never reaches the screen. Anything else goes through failureLine.
 function ballotError(res, body) {
-  if (body?.already_voted === true) return userError("You’ve already voted in this election.");
-  if (res.status === 409) return userError("Voting is closed for this election.");
+  const line = ballotRefusalLine(res.status, body);
+  if (line) return userError(line);
   return Object.assign(new Error(typeof body?.error === "string" ? body.error : "Failed to cast ballot"),
     { status: res.status, code: typeof body?.code === "string" ? body.code : undefined });
 }
@@ -820,7 +787,7 @@ async function castRankedBallot(electionId, rankedCandidateIds) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       session_id: electionId,
-      items: rankedCandidateIds.map((cid, i) => ({ candidate_id: cid, rank: i + 1 })),
+      items: rankedBallotItems(rankedCandidateIds),
     }),
   });
   if (!res.ok) {
@@ -835,29 +802,16 @@ async function castRankedBallot(electionId, rankedCandidateIds) {
 
 async function certifyResults(electionId) {
   const now = new Date().toISOString();
-  const res = await db(
-    `UPDATE app_officer_elections__oe_elections SET status = 'certified', certified_by = ?, certified_at = ? WHERE id = ?`,
-    [ME.id, now, electionId]
-  );
+  const { sql, params } = certifyStatement({ electionId, certifiedBy: ME.id, certifiedAt: now });
+  const res = await db(sql, params);
   await requireChanged(res, electionId);
   const election = electionsMap.get(electionId);
   if (election) { election.status = "certified"; election.certified_by = ME.id; election.certified_at = now; }
   const win = winnerId(election, detailCandidates, detailBallotItems);
   const winMember = win ? memberById(detailCandidatesMap.get(win)?.member_id) : null;
   await Promise.all([
-    notify("Election certified", `Results for ${election?.office ?? "officer election"} have been certified.${winMember ? ` Winner: ${winMember.name}.` : ""}`),
-    // Certification is the moment the result becomes official and readable by
-    // everyone, so the winner's member id is safe to carry.
-    publishEvent("election.certified", electionId, {
-      // The SAME source_ref_id `election.voting_opened` announced with: this is
-      // the retraction for the entry that event created. Once the result is
-      // certified the closing date is spent, and an entry that stays up reads
-      // as a deadline the household still has to meet. A mismatch here would
-      // silently retract nothing, so the two strings must be built the same way.
-      source_ref_id: `officer-elections:${electionId}`,
-      office: election?.office ?? "",
-      winner_member_id: winMember?.id ?? null,
-    }),
+    notify("Election certified", certifiedNoticeBody(election, winMember)),
+    publishEvent("election.certified", electionId, electionCertifiedPayload(electionId, election, winMember)),
   ]);
   render();
 }
@@ -952,20 +906,16 @@ window.submitCreateElection = async function() {
   const termLabel      = document.getElementById("f-term").value.trim();
   const errEl          = document.getElementById("create-error");
 
-  if (!title)  { showErr(errEl, "Please enter a title."); return; }
-  if (!office) { showErr(errEl, "Please enter an office."); return; }
-  if (!voteDeadline) { showErr(errEl, "Please set a voting deadline."); return; }
-  if (hasNominations && !nomDeadline) { showErr(errEl, "Please set a nominations deadline."); return; }
-  if (hasNominations && new Date(nomDeadline) >= new Date(voteDeadline)) {
-    showErr(errEl, "Voting deadline must be after nominations deadline."); return;
-  }
+  const data = { title, office, votingMethod, hasNominations, nominationsDeadline: nomDeadline, votingDeadline: voteDeadline, termLabel };
+  const formError = electionFormError(data);
+  if (formError) { showErr(errEl, formError); return; }
   errEl.style.display = "none";
 
   const btn = modalEl?.querySelector(".modal-actions .btn-primary");
   if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
 
   try {
-    await createElection({ title, office, votingMethod, hasNominations, nominationsDeadline: nomDeadline, votingDeadline: voteDeadline, termLabel }, modalEl);
+    await createElection(data, modalEl);
   } catch (e) {
     showErr(errEl, failLine(e, { action: "create the election", thing: "election" }));
     if (btn) { btn.disabled = false; btn.textContent = "Create Election"; }
@@ -973,8 +923,7 @@ window.submitCreateElection = async function() {
 };
 
 function openNominateModal(electionId) {
-  const nominated = new Set(detailCandidates.map(c => c.member_id));
-  const eligible  = members.filter(m => !nominated.has(m.id));
+  const eligible = eligibleNominees(members, detailCandidates);
   if (eligible.length === 0) {
     openModal(`
       <h3>Nominate a Candidate</h3>
@@ -1103,11 +1052,7 @@ function renderRCOptions() {
 }
 
 window.moveRank = function(cid, dir) {
-  const idx = rcRanking.indexOf(cid);
-  if (idx < 0) return;
-  const newIdx = idx + dir;
-  if (newIdx < 0 || newIdx >= rcRanking.length) return;
-  [rcRanking[idx], rcRanking[newIdx]] = [rcRanking[newIdx], rcRanking[idx]];
+  if (!moveInRanking(rcRanking, cid, dir)) return;
   const list = document.getElementById("rc-ballot-list");
   if (list) list.innerHTML = renderRCOptions();
 };
@@ -1216,10 +1161,7 @@ document.addEventListener("input", (e) => {
 });
 
 function renderList() {
-  // Compute phase once per election — avoid 3× calls per card (filter×2 + render)
-  const withPhase  = elections.map(e => ({ election: e, phase: electionPhase(e) }));
-  const active     = withPhase.filter(x => x.phase !== "certified");
-  const completed  = withPhase.filter(x => x.phase === "certified");
+  const { active, completed } = electionsByTab(elections);
   const scoped     = listTab === "active" ? active : completed;
   const showing    = searchQ
     ? scoped.filter(x => searchMatch(searchQ, searchableFields(x.election)))
@@ -1442,7 +1384,6 @@ function renderResultsBody(election, phase) {
         <div class="section-title" style="margin-top:12px">IRV Rounds</div>
         <div class="irv-rounds">
           ${rounds.map((round, i) => {
-            const total = Object.values(round.counts).reduce((s, n) => s + n, 0);
             const eliminated = round.eliminated ? detailCandidatesMap.get(round.eliminated) : null;
             const elimMember = eliminated ? memberById(eliminated.member_id) : null;
             return `
@@ -1451,10 +1392,9 @@ function renderResultsBody(election, phase) {
                   <span>Round ${i + 1}</span>
                   ${elimMember ? `<span style="color:var(--red)">Eliminated: ${esc(elimMember.name)}</span>` : ""}
                 </div>
-                ${Object.entries(round.counts).map(([cid, count]) => {
+                ${roundRows(round).map(({ candidateId: cid, count, pct }) => {
                   const cand = detailCandidatesMap.get(cid);
                   const mem  = cand ? memberById(cand.member_id) : null;
-                  const pct  = total > 0 ? Math.round((count / total) * 100) : 0;
                   return `
                     <div style="padding:8px 12px;border-bottom:1px solid var(--border);font-size:0.82rem;display:flex;align-items:center;gap:8px">
                       <span style="min-width:100px">${esc(mem?.name ?? "?")}</span>
@@ -1470,11 +1410,7 @@ function renderResultsBody(election, phase) {
       `;
     }
   } else {
-    // Majority results — derive winner from already-computed counts to avoid double-tally
-    const counts  = tallyMajority(detailCandidates, detailBallotItems);
-    const sorted  = Object.entries(counts).sort(([, a], [, b]) => b - a);
-    const win     = sorted.length > 0 && sorted[0][1] > 0 && (sorted.length < 2 || sorted[0][1] !== sorted[1][1]) ? sorted[0][0] : null;
-    const maxVotes = Math.max(...Object.values(counts), 1);
+    const { win, rows } = majorityResults(detailCandidates, detailBallotItems, detailBallotCount);
     const winCandidate = win ? detailCandidatesMap.get(win) : null;
     const winMember    = winCandidate ? memberById(winCandidate.member_id) : null;
 
@@ -1490,13 +1426,8 @@ function renderResultsBody(election, phase) {
 
     resultsHtml += `<div class="section-title">Results</div>`;
     resultsHtml += `<div class="card" style="overflow:hidden">`;
-    const sortedCandidates = [...detailCandidates].sort((a, b) => (counts[b.id] ?? 0) - (counts[a.id] ?? 0));
-    resultsHtml += sortedCandidates.map(c => {
+    resultsHtml += rows.map(({ candidate: c, votes: v, pct, barPct, isWin }) => {
       const m    = memberById(c.member_id);
-      const v    = counts[c.id] ?? 0;
-      const pct  = detailBallotCount > 0 ? Math.round((v / detailBallotCount) * 100) : 0;
-      const barPct = Math.round((v / maxVotes) * 100);
-      const isWin = c.id === win;
       return `
         <div style="padding:12px 16px;border-bottom:1px solid var(--border)">
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
